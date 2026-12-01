@@ -51,3 +51,24 @@ def try_git(args: Sequence[str], cwd: Path) -> str | None:
         return git(args, cwd)
     except GitError:
         return None
+
+
+def git_bytes(args: Sequence[str], cwd: Path) -> bytes | None:
+    """Run ``git <args>`` and return its exact output as bytes, or None if it failed.
+
+    Used to read old files: no text decoding and no stripped newlines, so the content
+    can be fingerprinted exactly.
+    """
+    exe = shutil.which("git")
+    if exe is None:
+        return None
+    result = subprocess.run(  # noqa: S603 -- fixed git executable, list args, no shell
+        [exe, *args], cwd=cwd, capture_output=True, check=False
+    )
+    return result.stdout if result.returncode == 0 else None
+
+
+def repo_root(path: Path) -> Path | None:
+    """The top folder of the Git repository containing ``path``, or None."""
+    top = try_git(["rev-parse", "--show-toplevel"], path)
+    return Path(top) if top else None

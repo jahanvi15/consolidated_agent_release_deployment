@@ -14,9 +14,11 @@ Two stores share the same rules:
 A database store can be added later by writing a third class with the same methods.
 
 Layout in both: ``records/<agent>/<version, 6 digits>.json`` and the audit log under
-``audit/`` (see ``audit.py``). ``save`` writes new records **and** their audit events
-together: in the Git store that is one commit, so a record can never exist without its
-event (ADR 0009).
+``audit/`` (see ``audit.py``), and the running record of what changed under
+``changes/<agent>/<version, 6 digits>.json`` (see ``changes.py``). ``save`` writes new
+records, their audit events and their change summaries together: in the Git store that
+is one commit, so a record can never exist without its event or its change summary
+(ADR 0009, ADR 0010).
 """
 
 from __future__ import annotations
@@ -36,11 +38,13 @@ from consolidated_agent_release_deployment.audit import (
     event_path,
     link,
 )
+from consolidated_agent_release_deployment.changes import ChangeSummary
 from consolidated_agent_release_deployment.gitutil import GitError, git, try_git
 from consolidated_agent_release_deployment.version_record import VersionRecord
 
 DEFAULT_BRANCH = "agent-releases"
 RECORDS_DIR = "records"
+CHANGES_DIR = "changes"
 _FILE = re.compile(r"(\d{6})\.json")
 _EVENT_FILE = re.compile(r"(\d{9})-\d{8}T\d{6}Z\.json")
 # The tool, not a person, makes commits on the records branch.
@@ -58,6 +62,10 @@ class StoreError(RuntimeError):
 
 def record_path(agent: str, version: int) -> str:
     return f"{RECORDS_DIR}/{agent}/{version:06d}.json"
+
+
+def change_path(agent: str, version: int) -> str:
+    return f"{CHANGES_DIR}/{agent}/{version:06d}.json"
 
 
 class RecordStore(ABC):
@@ -99,6 +107,17 @@ class RecordStore(ABC):
     def next_version(self, agent: str) -> int:
         found = self.versions(agent)
         return found[-1] + 1 if found else 1
+
+    def read_change(self, agent: str, version: int) -> ChangeSummary | None:
+        """The saved "what changed" for a version, or None (versions saved before ADR 0010)."""
+        try:
+            text = self._read(change_path(agent, version))
+        except (FileNotFoundError, GitError):
+            return None
+        summary = ChangeSummary.from_json(text)
+        if summary.agent != agent or summary.to_version != version:
+            raise StoreError(f"{change_path(agent, version)} holds a different summary")
+        return summary
 
     # ---------- audit events ----------
 
@@ -145,14 +164,21 @@ class RecordStore(ABC):
     # ---------- saving ----------
 
     def save(
-        self, records: Sequence[VersionRecord], drafts: Sequence[EventDraft]
+        self,
+        records: Sequence[VersionRecord],
+        drafts: Sequence[EventDraft],
+        changes: Sequence[ChangeSummary] = (),
     ) -> list[AuditEvent]:
-        """Save new records and audit events together, and return the linked events.
+        """Save new records, audit events and change summaries together.
 
-        Every record must come with its ``version.created`` event, and versions must be
-        exactly one more than the latest saved (records are never overwritten).
+        Every record must come with its ``version.created`` event and its change summary,
+        and versions must be exactly one more than the latest saved (records are never
+        overwritten). Returns the linked audit events.
         """
         created = {(d.agent, d.version) for d in drafts if d.type == "version.created"}
+        summaries = {(c.agent, c.to_version): c for c in changes}
+        if len(summaries) != len(changes):
+            raise StoreError("two change summaries for the same version")
         files: dict[str, str] = {}
         for record in records:
             expected = self.next_version(record.agent) + sum(
@@ -165,7 +191,16 @@ class RecordStore(ABC):
                 )
             if (record.agent, record.version) not in created:
                 raise StoreError(f"{record.agent} v{record.version}: no audit event to go with it")
+            summary = summaries.pop((record.agent, record.version), None)
+            if summary is None or summary.to_fingerprint != record.fingerprint:
+                raise StoreError(
+                    f"{record.agent} v{record.version}: no matching change summary to go with it"
+                )
             files[record_path(record.agent, record.version)] = record.to_json()
+            files[change_path(record.agent, record.version)] = summary.to_json()
+        if summaries:
+            agent, version = next(iter(summaries))
+            raise StoreError(f"change summary for {agent} v{version} has no record to go with it")
         events = link(drafts, self.last_event())
         for event in events:
             files[event_path(event)] = event.to_json()

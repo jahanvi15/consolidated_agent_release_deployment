@@ -27,21 +27,25 @@ Stage 1 in detail:
 |---------|--------|-------|
 | 1 A clear record of every version | Done | PR #4, ADR 0008 |
 | Basic audit log | Done | PR #5, ADR 0009 |
-| 2 A "what changed" summary | Pending, next | |
-| 3 Automatic rule checks | Pending | |
+| 2 A "what changed" summary | Done | PR #6, ADR 0010 |
+| 3 Automatic rule checks | Pending, next | |
 
 ## What it does today
 
 ```bash
 consolidated-agent-release-deployment record preview sample_agents   # show records, save nothing
-consolidated-agent-release-deployment record create sample_agents    # save new versions + audit events
+consolidated-agent-release-deployment record create sample_agents    # save new versions + audit events + what changed
+consolidated-agent-release-deployment record diff --current sample_agents  # what would change, before saving
+consolidated-agent-release-deployment record diff helpful_summarizer   # what changed in the newest version
+consolidated-agent-release-deployment record changelog helpful_summarizer  # what changed in every version
 consolidated-agent-release-deployment audit list                     # what happened
 consolidated-agent-release-deployment audit verify                   # is the log intact?
 consolidated-agent-release-deployment audit export -o log.csv        # for a spreadsheet
 ```
 
-After every merge to `main`, GitHub Actions runs `record create` and saves the results
-on the `agent-releases` branch, with a summary table on the run's page.
+On every pull request, GitHub Actions shows "what this pull request would change" on the
+run's page. After every merge to `main`, it runs `record create`, saves the results on
+the `agent-releases` branch, and shows what happened and what changed on the run's page.
 
 ## Quick start (contributors)
 
