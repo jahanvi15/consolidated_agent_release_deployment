@@ -8,6 +8,17 @@
   Use it after a merge to ``main``.
 * ``record list AGENT`` / ``record show AGENT VERSION`` — read saved records.
 
+"What changed" (Feature 2, ADR 0010):
+
+* ``record diff AGENT [FROM [TO]]`` — compare two saved versions (default: the newest
+  against the one before it).
+* ``record diff --current PATH...`` — what *would* change: the folder as it is now
+  against the newest saved version. Use it on pull requests.
+* ``record changelog AGENT`` — the running record: what changed in every version.
+
+All three take ``--format text|markdown|json``. ``record diff --exit-code`` exits 1 when
+something changed, like ``git diff --exit-code``.
+
 ``audit`` commands (the audit log, ADR 0009):
 
 * ``audit list`` — events, optionally for one agent or a date range.
@@ -37,6 +48,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from consolidated_agent_release_deployment import __version__
+from consolidated_agent_release_deployment import changes_render as render
 from consolidated_agent_release_deployment.audit import (
     AuditEvent,
     EventDraft,
@@ -45,7 +57,15 @@ from consolidated_agent_release_deployment.audit import (
     to_markdown,
     verify,
 )
-from consolidated_agent_release_deployment.gitutil import GitError, git
+from consolidated_agent_release_deployment.changes import (
+    ChangeSummary,
+    Reader,
+    compare,
+    folder_reader,
+    git_reader,
+    no_reader,
+)
+from consolidated_agent_release_deployment.gitutil import GitError, git, repo_root
 from consolidated_agent_release_deployment.manifest import ManifestError
 from consolidated_agent_release_deployment.secret_scan import Finding, scan_settings, scan_text
 from consolidated_agent_release_deployment.source import detect_source, write_github_summary
@@ -59,6 +79,7 @@ from consolidated_agent_release_deployment.store import (
 from consolidated_agent_release_deployment.version_record import (
     ContentError,
     VersionRecord,
+    fingerprint,
     load_agent,
     new_record,
 )
@@ -133,6 +154,8 @@ class Outcome:
     draft: EventDraft
     record: VersionRecord | None
     message: str
+    previous: VersionRecord | None = None
+    agent_dir: Path | None = None
 
 
 def evaluate(
@@ -202,6 +225,60 @@ def evaluate(
         created_event(record),
         record,
         f"{record.agent}: created version {record.version} ({short})",
+        previous=latest,
+        agent_dir=agent_dir,
+    )
+
+
+# ---------- what changed ----------
+
+
+def old_reader(previous: VersionRecord | None, fetch_missing: bool) -> Reader:
+    """Files as they were in ``previous``, read from Git in the current repository."""
+    if previous is None:
+        return no_reader("no previous version")
+    return git_reader(repo_root(Path.cwd()), previous, fetch_missing=fetch_missing)
+
+
+def compare_records(
+    old: VersionRecord | None, new: VersionRecord, fetch_missing: bool
+) -> ChangeSummary:
+    """Compare two saved versions (``old`` None = ``new`` is a first version)."""
+    return compare(
+        new.agent,
+        old.content if old else None,
+        new.content,
+        old_files=old_reader(old, fetch_missing),
+        new_files=git_reader(repo_root(Path.cwd()), new, fetch_missing=fetch_missing),
+        from_version=old.version if old else None,
+        to_version=new.version,
+        from_fingerprint=old.fingerprint if old else None,
+        to_fingerprint=new.fingerprint,
+    )
+
+
+def compare_folder(
+    agent_dir: Path,
+    previous: VersionRecord | None,
+    fetch_missing: bool,
+    record: VersionRecord | None = None,
+) -> ChangeSummary:
+    """Compare the folder as it is now with ``previous``. ``record``: the new version."""
+    if record is None:
+        manifest, content = load_agent(agent_dir)
+        agent, print_ = manifest.name, fingerprint(manifest.name, content)
+    else:
+        agent, content, print_ = record.agent, record.content, record.fingerprint
+    return compare(
+        agent,
+        previous.content if previous else None,
+        content,
+        old_files=old_reader(previous, fetch_missing),
+        new_files=folder_reader(agent_dir),
+        from_version=previous.version if previous else None,
+        to_version=record.version if record else None,
+        from_fingerprint=previous.fingerprint if previous else None,
+        to_fingerprint=print_,
     )
 
 
@@ -225,20 +302,117 @@ def cmd_create(args: argparse.Namespace, env: Mapping[str, str]) -> int:
         evaluate(agent_dir, store, env, now, args.allow_uncommitted)
         for agent_dir in discover_agents(args.paths)
     ]
-    # Everything is saved together; if this fails, nothing is saved (ADR 0009).
+    summaries: dict[str, ChangeSummary] = {}
+    for o in outcomes:
+        if o.record is not None and o.agent_dir is not None:
+            summaries[o.record.agent] = compare_folder(
+                o.agent_dir, o.previous, args.fetch_missing, record=o.record
+            )
+    # Everything is saved together; if this fails, nothing is saved (ADR 0009, 0010).
     events = store.save(
-        [o.record for o in outcomes if o.record is not None], [o.draft for o in outcomes]
+        [o.record for o in outcomes if o.record is not None],
+        [o.draft for o in outcomes],
+        list(summaries.values()),
     )
     refused = 0
     for outcome in outcomes:
         if outcome.draft.type == "version.refused":
             refused += 1
             print(f"error: {outcome.message}", file=sys.stderr)
+        elif outcome.record is not None:
+            print(f"{outcome.message}: {render.verdict(summaries[outcome.record.agent])}")
         else:
             print(outcome.message)
     print(f"audit: logged events {events[0].sequence}-{events[-1].sequence}")
-    write_github_summary(env, to_markdown(events))
+    summary_page = to_markdown(events)
+    if summaries:
+        summary_page += "\n### What changed\n\n" + "\n".join(
+            render.to_markdown(s) for s in summaries.values()
+        )
+    write_github_summary(env, summary_page)
     return 1 if refused else 0
+
+
+def _print_summaries(summaries: Sequence[ChangeSummary], fmt: str) -> None:
+    if fmt == "json":
+        print("[" + ",".join(s.model_dump_json() for s in summaries) + "]")
+    elif fmt == "markdown":
+        print("\n".join(render.to_markdown(s) for s in summaries), end="")
+    else:
+        print("\n".join(render.to_text(s) for s in summaries), end="")
+
+
+def cmd_diff(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    if args.current:
+        if args.agent or args.versions:
+            raise CliError("use either AGENT [FROM [TO]] or --current PATH, not both")
+        store = open_store_if_any(args)
+        summaries = [
+            compare_folder(d, store.latest(_agent_name(d)) if store else None, args.fetch_missing)
+            for d in discover_agents(args.current)
+        ]
+    else:
+        if not args.agent:
+            raise CliError("name an agent, or use --current PATH")
+        if len(args.versions) > 2:
+            raise CliError("give at most two versions: FROM and TO")
+        summaries = [_saved_diff(open_store(args), args.agent, args.versions, args.fetch_missing)]
+    _print_summaries(summaries, args.format)
+    return 1 if args.exit_code and any(s.changed for s in summaries) else 0
+
+
+def _agent_name(agent_dir: Path) -> str:
+    manifest, _ = load_agent(agent_dir)
+    return manifest.name
+
+
+def _saved_diff(
+    store: RecordStore, agent: str, versions: Sequence[int], fetch_missing: bool
+) -> ChangeSummary:
+    saved = store.versions(agent)
+    if not saved:
+        raise CliError(f"no versions recorded for {agent!r}")
+    if not versions:
+        to_v = saved[-1]
+        from_v = saved[-2] if len(saved) > 1 else None
+    else:
+        from_v, to_v = versions[0], versions[1] if len(versions) == 2 else saved[-1]
+    old = store.read(agent, from_v) if from_v is not None else None
+    return compare_records(old, store.read(agent, to_v), fetch_missing)
+
+
+def cmd_changelog(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    store = open_store(args)
+    versions = store.versions(args.agent)
+    if not versions:
+        raise CliError(f"no versions recorded for {args.agent!r}")
+    entries: list[tuple[VersionRecord, ChangeSummary, bool]] = []
+    for version in reversed(versions):
+        record = store.read(args.agent, version)
+        saved = store.read_change(args.agent, version)
+        if saved is None:
+            previous = store.read(args.agent, version - 1) if version > 1 else None
+            entries.append((record, compare_records(previous, record, args.fetch_missing), False))
+        else:
+            entries.append((record, saved, True))
+    if args.format == "json":
+        items = [
+            f'{{"version":{r.version},"saved":{"true" if ok else "false"},'
+            f'"summary":{s.model_dump_json()}}}'
+            for r, s, ok in entries
+        ]
+        print("[" + ",".join(items) + "]")
+        return 0
+    for record, summary, was_saved in entries:
+        when = f"{record.created_at:%Y-%m-%d %H:%M}Z by {record.created_by}"
+        note = "" if was_saved else " (worked out now: saved before the running record began)"
+        if args.format == "markdown":
+            print(f"### Version {record.version}, {when}{note}\n")
+            print(render.to_markdown(summary))
+        else:
+            print(f"== version {record.version}, {when}{note}")
+            print(render.to_text(summary))
+    return 0
 
 
 def cmd_list(args: argparse.Namespace, env: Mapping[str, str]) -> int:
@@ -363,6 +537,46 @@ def build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="save even if the agent folder has uncommitted changes",
             )
+            sub.add_argument(
+                "--fetch-missing",
+                action="store_true",
+                help="download old commits needed to compare files (for CI copies)",
+            )
+
+    output = argparse.ArgumentParser(add_help=False)
+    output.add_argument(
+        "--format", choices=["text", "markdown", "json"], default="text", help="output format"
+    )
+    output.add_argument(
+        "--fetch-missing",
+        action="store_true",
+        help="download old commits needed to compare files (for CI copies)",
+    )
+
+    sub = actions.add_parser(
+        "diff", parents=[where, output], help="what changed between versions, or would change"
+    )
+    sub.add_argument("agent", nargs="?", help="agent name (compare saved versions)")
+    sub.add_argument(
+        "versions", nargs="*", type=int, metavar="VERSION", help="FROM, then optionally TO"
+    )
+    sub.add_argument(
+        "--current",
+        nargs="+",
+        type=Path,
+        metavar="PATH",
+        help="compare these agent folders as they are now with their newest saved version",
+    )
+    sub.add_argument(
+        "--exit-code", action="store_true", help="exit 1 if anything changed (for scripts)"
+    )
+    sub.set_defaults(func=cmd_diff)
+
+    sub = actions.add_parser(
+        "changelog", parents=[where, output], help="what changed in every version of an agent"
+    )
+    sub.add_argument("agent")
+    sub.set_defaults(func=cmd_changelog)
 
     sub = actions.add_parser("list", parents=[where], help="list saved versions of an agent")
     sub.add_argument("agent")

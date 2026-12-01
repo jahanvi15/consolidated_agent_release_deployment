@@ -22,13 +22,14 @@ from consolidated_agent_release_deployment.version_record import (
     load_agent,
     new_record,
 )
+from tests.conftest import summary_for
 
 NOW = datetime(2026, 10, 30, 9, 0, tzinfo=UTC)
 
 
 def append(store: RecordStore, record: VersionRecord) -> None:
     """Save one record with its audit event, the only way records can be saved."""
-    store.save([record], [created_event(record)])
+    store.save([record], [created_event(record)], [summary_for(record)])
 
 
 def record_for(repo: Path, version: int, agent: str = "helpful_summarizer") -> VersionRecord:
@@ -139,6 +140,8 @@ def test_git_store_makes_one_commit_per_record(repo: Path) -> None:
     assert files == [
         "audit/2026/10/000000001-20261030T090000Z.json",
         "audit/2026/10/000000002-20261030T090000Z.json",
+        "changes/helpful_summarizer/000001.json",
+        "changes/helpful_summarizer/000002.json",
         "records/helpful_summarizer/000001.json",
         "records/helpful_summarizer/000002.json",
     ]
@@ -173,3 +176,44 @@ def test_git_store_refuses_existing_path(repo: Path) -> None:
     append(store, record_for(repo, 1))
     with pytest.raises(StoreError, match="already exists"):
         store._create_all({record_path("helpful_summarizer", 1): "{}"}, "again")
+
+
+# ---------- the running record of what changed (ADR 0010) ----------
+
+
+def test_record_needs_its_change_summary(store: RecordStore, repo: Path) -> None:
+    record = record_for(repo, 1)
+    with pytest.raises(StoreError, match="no matching change summary"):
+        store.save([record], [created_event(record)], [])
+    other = record_for(repo, 1, agent="secret_leaker")
+    with pytest.raises(StoreError, match="no matching change summary"):
+        store.save(
+            [record],
+            [created_event(record)],
+            [summary_for(other).model_copy(update={"agent": record.agent})],
+        )
+
+
+def test_change_summary_needs_its_record(store: RecordStore, repo: Path) -> None:
+    record = record_for(repo, 1)
+    with pytest.raises(StoreError, match="has no record to go with it"):
+        store.save([], [], [summary_for(record)])
+    with pytest.raises(StoreError, match="two change summaries for the same version"):
+        store.save([record], [created_event(record)], [summary_for(record)] * 2)
+    assert store.versions(record.agent) == []
+
+
+def test_change_summary_is_saved_and_read_back(store: RecordStore, repo: Path) -> None:
+    record = record_for(repo, 1)
+    append(store, record)
+    assert store.read_change(record.agent, 1) == summary_for(record)
+    assert store.read_change(record.agent, 2) is None
+
+
+def test_misplaced_change_summary_is_detected(tmp_path: Path, repo: Path) -> None:
+    store = DirectoryStore(tmp_path)
+    append(store, record_for(repo, 1))
+    folder = tmp_path / "changes" / "helpful_summarizer"
+    (folder / "000001.json").rename(folder / "000002.json")
+    with pytest.raises(StoreError, match="holds a different summary"):
+        store.read_change("helpful_summarizer", 2)

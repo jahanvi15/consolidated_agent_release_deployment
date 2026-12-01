@@ -15,5 +15,6 @@ old one's status to `Superseded by NNNN`.
 | 0007 | [Agent manifest format: flat TOML, versioned, strict, all errors at once](0007-agent-manifest-format.md) | Proposed | 2026-10-23 |
 | 0008 | [Version record: JSON, append-only, on a separate Git branch](0008-version-record.md) | Proposed | 2026-10-30 |
 | 0009 | [Audit log: hash-chained events, saved with the records](0009-audit-log.md) | Proposed | 2026-10-30 |
+| 0010 | ["What changed": field and file comparison, impact levels, running record](0010-what-changed.md) | Proposed | 2026-12-01 |
 
 New ADR: copy [`0000-template.md`](0000-template.md).

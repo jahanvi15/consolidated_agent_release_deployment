@@ -1,8 +1,9 @@
 # Reusable GitHub Action: record a new version of every agent that changed.
 #
-# On a pull request it only previews (prints the record, saves nothing).
-# On any other event it saves new records and audit events on the records branch,
-# pushes it, and adds a table of what happened to the run's summary page.
+# On a pull request it only previews: it prints the records and adds "what this pull
+# request would change" to the run's summary page. Nothing is saved.
+# On any other event it saves new records, audit events and "what changed" on the
+# records branch, pushes it, and adds both to the run's summary page.
 #
 # The calling workflow needs:
 #   permissions:
@@ -52,6 +53,15 @@ runs:
         git fetch --quiet origin "$BRANCH:refs/heads/$BRANCH" 2>/dev/null || true
         # shellcheck disable=SC2086  # PATHS is a space-separated list on purpose
         consolidated-agent-release-deployment record preview --branch "$BRANCH" $PATHS
+        {
+          echo "### What this pull request would change"
+          echo
+          # --fetch-missing: CI copies hold only the newest commit, so old files are
+          # downloaded when a comparison needs them.
+          # shellcheck disable=SC2086  # PATHS is a space-separated list on purpose
+          consolidated-agent-release-deployment record diff --branch "$BRANCH" \
+            --fetch-missing --format markdown --current $PATHS
+        } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Create and push records
       if: github.event_name != 'pull_request'
@@ -65,7 +75,8 @@ runs:
         # saved. So remember the result, push anyway, and only then fail the step.
         result=0
         # shellcheck disable=SC2086  # PATHS is a space-separated list on purpose
-        consolidated-agent-release-deployment record create --branch "$BRANCH" $PATHS || result=$?
+        consolidated-agent-release-deployment record create --branch "$BRANCH" --fetch-missing \
+          $PATHS || result=$?
         # Push only if the branch exists (it doesn't if nothing was ever saved).
         if git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
           git push --quiet origin "refs/heads/$BRANCH:refs/heads/$BRANCH"

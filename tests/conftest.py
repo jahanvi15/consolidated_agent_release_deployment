@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from consolidated_agent_release_deployment.changes import ChangeSummary, compare, no_reader
 from consolidated_agent_release_deployment.gitutil import git
+from consolidated_agent_release_deployment.version_record import VersionRecord
 from sample_agents.harness import AGENTS_DIR
 
 # A fixed identity for test commits, so tests never depend on the machine's Git setup.
@@ -29,3 +31,18 @@ def repo(tmp_path: Path) -> Path:
     git(["config", "user.name", "Test User"], root)
     commit_all(root, "add agents")
     return root
+
+
+def summary_for(record: VersionRecord, previous: VersionRecord | None = None) -> ChangeSummary:
+    """The change summary that must be saved with ``record`` (no file contents read)."""
+    return compare(
+        record.agent,
+        previous.content if previous else None,
+        record.content,
+        old_files=no_reader("not needed in this test"),
+        new_files=no_reader("not needed in this test"),
+        from_version=previous.version if previous else None,
+        to_version=record.version,
+        from_fingerprint=previous.fingerprint if previous else None,
+        to_fingerprint=record.fingerprint,
+    )
