@@ -375,3 +375,175 @@ def test_who_and_via_on_github(repo: Path, monkeypatch: pytest.MonkeyPatch) -> N
     run(["record", "create", "agents/runaway_loop"], repo, monkeypatch, GITHUB_ENV)
     event = json.loads(git(["show", "agent-releases:audit/" + _first_event(repo)], repo))
     assert (event["actor"], event["via"]) == ("ci-bot", "github-actions")
+
+
+# ---------- what changed (ADR 0010) ----------
+
+
+def change_v2(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Save v1 of every agent, then a v2 of helpful_summarizer with a few changes."""
+    run(["record", "create", "agents"], repo, monkeypatch)
+    agent = repo / "agents" / "helpful_summarizer"
+    toml = agent / "agent.toml"
+    toml.write_text(toml.read_text().replace('["search"]', '["email", "search"]'))
+    prompt = agent / "prompts" / "system.md"
+    prompt.write_text(prompt.read_text() + "Reply in English.\n")
+    commit_all(repo)
+    run(["record", "create", "agents"], repo, monkeypatch)
+
+
+def test_create_saves_the_running_record(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change_v2(repo, monkeypatch)
+    out = capsys.readouterr().out
+    assert "helpful_summarizer: created version 1 (" in out
+    assert "): new agent, first version: model fake/deterministic-v1" in out
+    assert "helpful_summarizer: created version 2 (" in out
+    assert "): 2 changes, highest impact: high" in out
+    saved = json.loads(git(["show", "agent-releases:changes/helpful_summarizer/000002.json"], repo))
+    assert (saved["from_version"], saved["to_version"], saved["impact"]) == (1, 2, "high")
+    prompt = next(c for c in saved["changes"] if c["category"] == "prompts")
+    assert prompt["lines"]["lines"][-1] == "+Reply in English."
+
+
+def test_diff_defaults_to_the_last_two_versions(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change_v2(repo, monkeypatch)
+    capsys.readouterr()
+    assert run(["record", "diff", "helpful_summarizer"], repo, monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("helpful_summarizer: version 1 -> version 2  --  2 changes")
+    assert "+Reply in English." in out
+
+
+def test_diff_named_versions_and_json(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change_v2(repo, monkeypatch)
+    capsys.readouterr()
+    run(["record", "diff", "helpful_summarizer", "2", "1", "--format", "json"], repo, monkeypatch)
+    (summary,) = json.loads(capsys.readouterr().out)
+    assert (summary["from_version"], summary["to_version"]) == (2, 1)
+    assert {(c["category"], c["kind"]) for c in summary["changes"]} == {
+        ("tools", "removed"),
+        ("prompts", "changed"),
+    }
+    run(["record", "diff", "helpful_summarizer", "1", "--format", "json"], repo, monkeypatch)
+    assert json.loads(capsys.readouterr().out)[0]["to_version"] == 2
+
+
+def test_diff_of_a_single_version_is_a_first_version(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(["record", "create", "agents/runaway_loop"], repo, monkeypatch)
+    capsys.readouterr()
+    assert run(["record", "diff", "runaway_loop", "--exit-code"], repo, monkeypatch) == 1
+    assert "(first version)" in capsys.readouterr().out
+
+
+def test_diff_current_shows_what_would_change(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(["record", "create", "agents"], repo, monkeypatch)
+    capsys.readouterr()
+    argv = ["record", "diff", "--exit-code", "--current", "agents"]
+    assert run(argv, repo, monkeypatch) == 0
+    assert capsys.readouterr().out.count("no changes") == 4
+    (repo / "agents" / "runaway_loop" / "agent.py").write_text("print('new')\n")
+    assert run(argv, repo, monkeypatch) == 1
+    out = capsys.readouterr().out
+    assert "runaway_loop: version 1 -> current folder  --  1 change, highest impact:" in out
+    assert out.count("no changes") == 3
+
+
+def test_diff_current_markdown_outside_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.copytree(AGENTS_DIR / "tool_overreach", tmp_path / "tool_overreach")
+    argv = ["record", "diff", "--format", "markdown", "--current", "."]
+    assert run(argv, tmp_path, monkeypatch) == 0
+    assert capsys.readouterr().out.startswith("#### tool_overreach: current folder (first version)")
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["record", "diff"], "name an agent, or use --current PATH"),
+        (["record", "diff", "x", "--current", "agents"], "not both"),
+        (["record", "diff", "x", "1", "2", "3"], "at most two versions"),
+        (["record", "diff", "nobody"], "no versions recorded for 'nobody'"),
+        (["record", "changelog", "nobody"], "no versions recorded for 'nobody'"),
+    ],
+)
+def test_diff_errors(
+    argv: list[str],
+    message: str,
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert run(argv, repo, monkeypatch) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_changelog_newest_first(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change_v2(repo, monkeypatch)
+    capsys.readouterr()
+    assert run(["record", "changelog", "helpful_summarizer"], repo, monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert out.index("== version 2,") < out.index("== version 1,")
+    assert "worked out now" not in out
+    run(["record", "changelog", "helpful_summarizer", "--format", "markdown"], repo, monkeypatch)
+    assert "### Version 2, " in capsys.readouterr().out
+
+
+def test_changelog_works_out_versions_saved_before_this_feature(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = ["--store-dir", str(tmp_path / "s")]
+    run(["record", "create", *store, "agents/runaway_loop"], repo, monkeypatch)
+    (tmp_path / "s" / "changes" / "runaway_loop" / "000001.json").unlink()
+    capsys.readouterr()
+    run(["record", "changelog", *store, "runaway_loop", "--format", "json"], repo, monkeypatch)
+    (entry,) = json.loads(capsys.readouterr().out)
+    assert (entry["version"], entry["saved"]) == (1, False)
+    assert entry["summary"]["first_version"] is True
+    run(["record", "changelog", *store, "runaway_loop"], repo, monkeypatch)
+    assert "(worked out now: saved before the running record began)" in capsys.readouterr().out
+
+
+def test_github_summary_includes_what_changed(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    summary = tmp_path / "summary.md"
+    env = {**GITHUB_ENV, "GITHUB_STEP_SUMMARY": str(summary)}
+    run(["record", "create", "agents/runaway_loop"], repo, monkeypatch, env)
+    text = summary.read_text()
+    assert "### What changed" in text
+    assert "#### runaway_loop: version 1 (first version)" in text
+
+
+def test_fetch_missing_reads_old_files_in_a_shallow_copy(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change_v2(repo, monkeypatch)
+    # A shallow copy holds only the newest commit, like a CI checkout.
+    origin = tmp_path / "origin.git"
+    git(["clone", "--quiet", "--bare", str(repo), str(origin)], tmp_path)
+    shallow = tmp_path / "shallow"
+    url = origin.as_uri()
+    git(["clone", "--quiet", "--depth=1", "--branch=main", url, str(shallow)], tmp_path)
+    git(["fetch", "--quiet", "origin", "agent-releases:agent-releases"], shallow)
+    capsys.readouterr()
+    run(["record", "diff", "helpful_summarizer"], shallow, monkeypatch)
+    assert "is not in this copy of the repository (run with --fetch-missing)" in (
+        capsys.readouterr().out
+    )
+    run(["record", "diff", "helpful_summarizer", "--fetch-missing"], shallow, monkeypatch)
+    out = capsys.readouterr().out
+    assert "+Reply in English." in out
+    assert "unavailable" not in out

@@ -56,6 +56,10 @@ newer, more flexible way to define these rules.
 **Canonical JSON** — Writing the same data as exactly the same text every time (keys
 sorted, no spaces), so its hash is stable.
 
+**Changelog** — A list of what changed in each version, newest first. `record changelog
+AGENT` shows the agent's running record of changes. See [topic
+11](topics/11-what-changed.md).
+
 **CI (Continuous Integration)** — Automatically building and testing the code every
 time someone pushes a change, so problems are caught immediately.
 
@@ -114,6 +118,10 @@ and GitHub Actions to newer versions. Configured in `.github/dependabot.yml`.
 
 **Deterministic** — Gives exactly the same result every time it runs with the same
 input. Our sample agents are deterministic so tests never randomly fail.
+
+**Diff** — The differences between two texts or two versions. In a *unified diff*, lines
+starting with `-` were removed and `+` were added; `@@ -1,3 +1,4 @@` says which lines
+are covered.
 
 **Editable install** — `pip install -e .` installs a project so that Python uses the
 files in your folder directly; edits take effect without reinstalling.
@@ -176,6 +184,10 @@ digits. The first 7 characters (e.g. `f1c54de`) are usually enough to identify i
 
 **Hash chain** — A list where each item stores the fingerprint of the item before it, so
 changing or removing any item breaks the links after it. Our audit events form one.
+
+**Impact level** — How much a change matters: low, medium or high. Fixed for fields (a
+new tool is high), based on scope for code and prompts (how many lines changed). See ADR
+0010.
 
 **Job / Step / Runner** — In GitHub Actions a **workflow** contains **jobs**; each job
 has **steps** (individual commands); each job runs on a **runner** (a fresh cloud
@@ -268,11 +280,17 @@ function named `test_*`, and reports which passed or failed.
 **ruff** — A fast Python tool that is both our **linter** (`ruff check`) and our
 **formatter** (`ruff format`).
 
+**Running record** — A record written down as things happen, not reconstructed later.
+Every new version saves its "what changed" in the same commit as the version itself.
+
 **Runtime dependency** — A library needed to *run* the product, listed in `dependencies`
 in `pyproject.toml`. Each one needs an ADR. The first is pydantic.
 
 **Schema** — The rules for what valid data looks like: fields, types, allowed values.
 Topic 08 lists the manifest's; `version_record.py` defines the record's.
+
+**Scope (of a change)** — How big a change is, measured here as the total number of
+added plus removed lines. Decides the impact level of code changes.
 
 **Script injection** — When text from outside (a branch name, an input) is pasted into a
 script and runs as commands. In GitHub Actions, avoid it by passing values through
@@ -280,6 +298,13 @@ script and runs as commands. In GitHub Actions, avoid it by passing values throu
 
 **Secret** — Anything that grants access: passwords, API keys, tokens, private keys.
 Secrets must never be written into code or committed.
+
+**Set (comparison)** — Comparing two lists while ignoring order and duplicates, so only
+added or removed items count. Tools, env names and dependencies are compared this way.
+
+**Shallow clone** — A copy of a Git repository that holds only the newest commit(s), not
+the full history. CI uses them to save time; `--fetch-missing` downloads one old commit
+when needed.
 
 **src layout** — Putting a project's importable code under a `src/` folder. It stops
 tests from accidentally using the un-installed copy of the code.

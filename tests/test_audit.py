@@ -30,6 +30,7 @@ from consolidated_agent_release_deployment.version_record import (
     load_agent,
     new_record,
 )
+from tests.conftest import summary_for
 
 NOW = datetime(2026, 10, 30, 9, 0, tzinfo=UTC)
 SOURCE = Source(platform="local", agent_path="agents/x", commit="c" * 40)
@@ -143,9 +144,9 @@ def test_event_path_layout() -> None:
 def saved_store(tmp_path: Path, repo: Path) -> DirectoryStore:
     store = DirectoryStore(tmp_path / "store")
     first = record_for(repo)
-    store.save([first], [created_event(first), refused()])
+    store.save([first], [created_event(first), refused()], [summary_for(first)])
     second = record_for(repo, 2)
-    store.save([second], [created_event(second)])
+    store.save([second], [created_event(second)], [summary_for(second, first)])
     return store
 
 
@@ -246,15 +247,20 @@ def test_empty_log_is_intact() -> None:
 
 def test_a_record_cannot_be_saved_without_its_event(tmp_path: Path, repo: Path) -> None:
     store = DirectoryStore(tmp_path)
+    record = record_for(repo)
     with pytest.raises(StoreError, match="no audit event to go with it"):
-        store.save([record_for(repo)], [refused()])
+        store.save([record], [refused()], [summary_for(record)])
     assert store.event_paths() == []
 
 
 def test_several_versions_of_one_agent_in_one_save(tmp_path: Path, repo: Path) -> None:
     store = DirectoryStore(tmp_path)
     one, two = record_for(repo), record_for(repo, 2)
-    store.save([one, two], [created_event(one), created_event(two)])
+    store.save(
+        [one, two],
+        [created_event(one), created_event(two)],
+        [summary_for(one), summary_for(two, one)],
+    )
     assert store.versions("runaway_loop") == [1, 2]
 
 
